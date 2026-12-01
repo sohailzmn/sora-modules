@@ -586,6 +586,7 @@ async function extractStreamUrl(url,options){
     var streams=await __shiroxResolveLanguage(hosters,function(h){return __awCapture(h,url)},
       Object.assign({},options||{},{sequentialCaptures:sessionBound,firstVerifiedOnly:sessionBound}));
     if(streams.length)return JSON.stringify({streams:streams,subtitles:[]});
+    if(streams.blockedReason)return JSON.stringify({streams:[],subtitles:[],blockedReason:streams.blockedReason});
     __awLog("No working stream from checked German hosters");
   }catch(e){__awLog("stream lookup failed: "+String(e).slice(0,140))}
   return JSON.stringify({streams:[],subtitles:[]});

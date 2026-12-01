@@ -683,3 +683,8 @@ test("AniWorld V2 playback activates the selected provider in its own episode se
 test("AniWorld source updates keep stable URLs usable by previously installed apps",()=>{
  const c=instance();assert.equal(c.__unifiedAnimeIdentity('https://aniworld.to/anime/naruto/staffel-1/episode-1'),'https://aniworld.to/anime/stream/naruto/staffel-1/episode-1');assert.equal(c.__unifiedAnimeIdentity('https://aniworld.to/anime/stream/naruto'),'https://aniworld.to/anime/stream/naruto');assert.equal(c.__unifiedAnimeIdentity('https://aniworld.to.evil.example/anime/naruto'),'https://aniworld.to.evil.example/anime/naruto');
 });
+
+
+test("AniWorld source-session verification remains distinct from an absent video",async()=>{
+ const c=instance();c.fetchv2=async()=>({status:200,text:async()=>'<button data-link-id="1" data-play-url="/r?t=fixture" data-provider-name="VOE" data-language-label="Deutsch"></button>'});c.__UNIFIED_SERIENSTREAM.capture=async()=>({blockedReason:'website_verification_required'});const d=JSON.parse(await c.extractStreamUrl('https://aniworld.to/anime/naruto/staffel-1/episode-1',{languagePriority:0}));assert.equal(d.blockedReason,'website_verification_required');assert.equal(d.streams.length,0);
+});
