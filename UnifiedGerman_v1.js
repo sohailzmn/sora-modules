@@ -197,44 +197,42 @@ function __unique(items) {
 
 
 async function searchResults(keyword) {
-  try {
-    var text = await __requestText(
-      BASE_URL + "/ajax/seriesSearch?keyword=" + encodeURIComponent(keyword),
-      { headers: { "Accept": "application/json", "Referer": BASE_URL + "/" } }
-    );
-    if (!text) return JSON.stringify([]);
-
-    var data = JSON.parse(text);
-    if (!Array.isArray(data)) return JSON.stringify([]);
-
-    var results = [];
-    for (var i = 0; i < data.length; i++) {
-      var item = data[i] || {};
-      if (!item.name || !item.link) continue;
-      results.push({
-        title: String(item.name).trim(),
-        image: item.cover ? __absolute(item.cover) : "",
-        href: __animeHref(item.link)
-      });
-    }
-
-    console.log("[AniWorld v3.5.1] search results:", results.length);
-    return JSON.stringify(results);
-  } catch (error) {
-    console.log("[AniWorld v3.5.1] search error:", error);
-    return JSON.stringify([]);
+  var results=[],seen={};
+  function append(items){
+    if(!Array.isArray(items))return;
+    items.forEach(function(item){
+      var href=__animeHref(item.url||item.link||item.href||""),title=String(item.name||item.title||"").trim();
+      if(!title||!/^https:\/\/(?:www\.)?aniworld\.(?:to|cc)\/anime\/(?:stream\/)?[^/?#]+\/?$/i.test(href)||seen[__awSeriesRoot(href)])return;
+      seen[__awSeriesRoot(href)]=true;
+      var picture=item.image||item.cover||"";
+      // A raw poster identifier is not an image URL; recover artwork from the
+      // real card/detail HTML rather than guessing a CDN path.
+      if(picture&&!/^(?:https?:\/\/|\/)/i.test(picture))picture="";
+      results.push({title:title,image:picture?__absolute(picture):"",href:__unifiedAnimeIdentity(href)});
+    });
   }
+  var paths=["/api/search/suggest?term=","/ajax/seriesSearch?keyword="];
+  for(var i=0;i<paths.length&&!results.length;i++)try{
+    var response=JSON.parse(await __requestText(BASE_URL+paths[i]+encodeURIComponent(keyword),{headers:{Accept:"application/json",Referer:BASE_URL+"/"}}));
+    append(Array.isArray(response)?response:response.shows||response.results||response.items);
+  }catch(e){}
+  if(!results.length)try{
+    var html=await __requestText(BASE_URL+"/suche?term="+encodeURIComponent(keyword),{headers:{Accept:"text/html"}});
+    var rows=__unifiedCatalogRows(html,"anime"),q=__unifiedExactTitle(keyword);
+    append(rows.filter(function(row){return __unifiedExactTitle(row.title).indexOf(q)>=0}));
+  }catch(e){}
+  return JSON.stringify(results);
 }
 
 async function extractDetails(url) {
   try {
     var html=await __requestText(url,{headers:{Accept:"text/html",Referer:BASE_URL+"/"}});
     var tag=(html.match(/<p\b[^>]*class=["'][^"']*seri_des[^"']*["'][^>]*>/i)||[""])[0];
-    var desc=__awAttr(tag,"data-full-description");
+    var desc=(html.match(/<span\b[^>]*class=["'][^"']*description-text[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)||[])[1]||__awAttr(tag,"data-full-description");
     if(!desc)desc=(html.match(/<p\b[^>]*class=["'][^"']*seri_des[^"']*["'][^>]*>([\s\S]*?)<\/p>/i)||[])[1]||"";
     var title=__awAttr((html.match(/<h1\b[^>]*>/i)||[""])[0],"data-alternativetitles");
     var clean=function(x){return String(x||"").replace(/<[^>]*>/g," ").replace(/&amp;/gi,"&").replace(/&quot;/gi,'"').replace(/&#39;/gi,"'").replace(/\s+/g," ").trim()};
-    return JSON.stringify([{description:clean(desc),aliases:clean(title),airdate:""}]);
+    return JSON.stringify([{description:clean(desc),aliases:clean(title),airdate:"",image:__awAbsolute((html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)/i)||[])[1]||"",BASE_URL+"/")}]);
   } catch(e){__awLog("details failed: "+String(e).slice(0,100));return JSON.stringify([{description:"",aliases:"",airdate:""}])}
 }
 
@@ -246,7 +244,7 @@ function __awSeriesRoot(value) {
   var url=String(value||"").trim().replace(/&amp;/gi,"&");
   if(url.indexOf("//")===0)url="https:"+url;
   if(url.charAt(0)==="/")url=BASE_URL+url;
-  var match=url.match(/^https?:\/\/(?:www\.)?aniworld\.(?:to|cc)\/anime\/stream\/([^/?#]+)/i);
+  var match=url.match(/^https?:\/\/(?:www\.)?aniworld\.(?:to|cc)\/anime\/(?:stream\/)?([^/?#]+)/i);
   if(!match)return "";
   return BASE_URL+"/anime/stream/"+match[1];
 }
@@ -257,7 +255,7 @@ function __awSeasonLinks(html,root) {
   while((m=re.exec(str))!==null) {
     var raw=m[1]||m[2]||m[3]||"";
     var link=__awAbsolute(raw,BASE_URL+"/");
-    var info=link.match(/^(https?:\/\/(?:www\.)?aniworld\.(?:to|cc)\/anime\/stream\/[^/?#]+)\/staffel-(\d+)(?:\/|[?#]|$)/i);
+    var info=link.match(/^(https?:\/\/(?:www\.)?aniworld\.(?:to|cc)\/anime\/(?:stream\/)?[^/?#]+)\/staffel-(\d+)(?:\/|[?#]|$)/i);
     if(!info||__awSeriesRoot(info[1])!==root)continue;
     var number=parseInt(info[2],10);
     if(!Number.isFinite(number)||number<1)continue;
@@ -272,7 +270,7 @@ function __awEpisodeLinks(html,root,expectedSeason){
   while((m=re.exec(String(html||"")))!==null) {
     var raw=m[1]||m[2]||m[3]||"";
     var url=__awAbsolute(raw,BASE_URL+"/");
-    var parts=url.match(/^(https?:\/\/(?:www\.)?aniworld\.(?:to|cc)\/anime\/stream\/[^/?#]+)\/staffel-(\d+)\/episode-(\d+)(?=[/?#]|$)/i);
+    var parts=url.match(/^(https?:\/\/(?:www\.)?aniworld\.(?:to|cc)\/anime\/(?:stream\/)?[^/?#]+)\/staffel-(\d+)\/episode-(\d+)(?=[/?#]|$)/i);
     if(!parts||__awSeriesRoot(parts[1])!==root)continue;
     var season=parseInt(parts[2],10),episode=parseInt(parts[3],10);
     if(season!==expectedSeason||episode<1||!Number.isFinite(episode))continue;
@@ -416,7 +414,15 @@ function __awHosters(html) {
     var buttonURL = __awAbsolute(__awAttr(tag, "data-play-url"), BASE_URL + "/");
     if (!/^https:\/\/aniworld\.(?:to|cc)\/(?:redirect\/|r\?)/i.test(buttonURL) || seen[buttonURL]) continue;
     seen[buttonURL] = true;
-    out.push({url:buttonURL,title:__awAttr(tag,"data-provider-name") || "Video",language:languageMetadata});
+    var providerName=__awAttr(tag,"data-provider-name"),linkID=__awAttr(tag,"data-link-id");
+    var selector=linkID&&/^\d+$/.test(linkID)?'[data-link-id="'+linkID+'"]':"";
+    if(!selector&&providerName){
+      var quote=function(value){return String(value).replace(/[^a-zA-Z0-9 _.-]/g,"")};
+      selector='[data-provider-name="'+quote(providerName)+'"]';
+      var languageID=__awAttr(tag,"data-language-id");
+      if(languageID)selector+='[data-language-id="'+quote(languageID)+'"]';
+    }
+    out.push({url:buttonURL,title:providerName || "Video",language:languageMetadata,selector:selector});
   }
   var order = { voe: 0, vidmoly: 1, filemoon: 2, loadx: 3, luluvdo: 4 };
   out.sort(function(a,b) {
@@ -524,7 +530,8 @@ async function __awQualityOptions(verified,page,providerName){
 }
 
 
-async function __awCapture(provider) {
+async function __awCapture(provider,episode) {
+  if(provider.selector&&episode)return __UNIFIED_SERIENSTREAM.capture(provider,episode);
   if(typeof networkFetch!=="function")return null;
   var result=await networkFetch(__shiroxSourceURL(provider.url),{
     timeoutSeconds:10,cutoff:".m3u8",returnHTML:true,returnCookies:false,
@@ -575,7 +582,9 @@ async function extractStreamUrl(url,options){
     var hosters=__awHosters(html);
     __awLog("German hosters: "+hosters.map(function(x){return x.title}).join(", "));
     if(typeof networkFetch!=="function")__awLog("browser fetch is unavailable");
-    var streams=await __shiroxResolveLanguage(hosters,__awCapture,options);
+    var sessionBound=hosters.some(function(h){return !!h.selector});
+    var streams=await __shiroxResolveLanguage(hosters,function(h){return __awCapture(h,url)},
+      Object.assign({},options||{},{sequentialCaptures:sessionBound,firstVerifiedOnly:sessionBound}));
     if(streams.length)return JSON.stringify({streams:streams,subtitles:[]});
     __awLog("No working stream from checked German hosters");
   }catch(e){__awLog("stream lookup failed: "+String(e).slice(0,140))}
@@ -1205,13 +1214,13 @@ function stoHosters(html){
 }
 function stoProvider(capture,provider){
  var finalPage=capture&&(capture.playerPageURL||capture.mediaPageURL||capture.originalUrl||capture.url);
- if(__awPublic(finalPage)&&!/^https?:\/\/(?:www\.)?(?:serienstream\.(?:to|cx)|s\.to)\//i.test(finalPage)&&!__awMediaKind(finalPage))return finalPage;
+ if(__awPublic(finalPage)&&!/^https?:\/\/(?:www\.)?(?:aniworld\.(?:to|cc)|serienstream\.(?:to|cx)|s\.to)\//i.test(finalPage)&&!__awMediaKind(finalPage))return finalPage;
  var items=Array.isArray(capture&&capture.requests)?capture.requests.slice():[];
  if(capture&&capture.cutoffUrl)items.unshift(capture.cutoffUrl);
  var hint=provider.toLowerCase();if(hint.indexOf("voe")>=0)hint="voe";
  for(var i=0;i<items.length;i++){
   var url=typeof items[i]==="string"?items[i]:items[i]&&(items[i].url||items[i].requestUrl);
-  if(__awPublic(url)&&!/^https?:\/\/(?:www\.)?serienstream\.to\//i.test(url)&&!__awMediaKind(url)&&(!hint||__awOrigin(url).toLowerCase().indexOf(hint)>=0))return url;
+  if(__awPublic(url)&&!/^https?:\/\/(?:www\.)?(?:aniworld\.(?:to|cc)|serienstream\.(?:to|cx)|s\.to)\//i.test(url)&&!__awMediaKind(url)&&(!hint||__awOrigin(url).toLowerCase().indexOf(hint)>=0))return url;
  }
  return "";
 }
@@ -1253,7 +1262,7 @@ async function stoCapture(h,episode){
   // player document instead of ending this source session at an ad URL.
   firstURL=episode;pageOptions.cutoff=null;pageOptions.timeoutSeconds=14;pageOptions.maxWaitTime=3;
   pageOptions.waitForSelectors=[h.selector];
-  pageOptions.clickSelectors=[h.selector].concat(options.clickSelectors);
+  pageOptions.clickSelectors=(/^https:\/\/(?:www\.)?aniworld\.(?:to|cc)\//i.test(episode)?['button[aria-label="Hoster"]']:[]).concat([h.selector],options.clickSelectors);
  }
  var first=await networkFetch(__shiroxSourceURL(firstURL),pageOptions);
  __awLog(h.title+" browser: "+stoCaptureSummary(first));
@@ -1266,7 +1275,7 @@ async function stoCapture(h,episode){
  if(nativePlayer)captures.unshift({data:nativePlayer,base:nativePlayer.playerPageURL});
  if(external && !__awCandidates(first,external||h.url).length){
   try{
-   var second=await networkFetch(external,Object.assign({},options,{headers:{Referer:BASE_URL+"/"}}));
+   var second=await networkFetch(external,Object.assign({},options,{headers:{Referer:__awOrigin(episode)+"/"}}));
    __awLog(h.title+" redirected browser: "+stoCaptureSummary(second));
    if(second&&stoPlayerBlocked(second.html))blocked=true;
    else if(second&&second.success!==false)captures.unshift({data:second,base:__awPublic(second.mediaPageURL||second.originalUrl||second.url)?second.mediaPageURL||second.originalUrl||second.url:external});
@@ -1344,7 +1353,7 @@ async function extractStreamUrl(url,options){
   return JSON.stringify({streams:[],subtitles:[],blockedReason:(streams&&streams.blockedReason)||(stoVerificationRequired?"website_verification_required":undefined)});
 }
 
-return {searchResults:searchResults,extractDetails:extractDetails,extractEpisodes:extractEpisodes,extractStreamUrl:extractStreamUrl};
+return {searchResults:searchResults,extractDetails:extractDetails,extractEpisodes:extractEpisodes,extractStreamUrl:extractStreamUrl,capture:stoCapture};
 })();
 
 
@@ -1448,6 +1457,12 @@ var __UNIFIED_SOURCES=[
   {id:"southpark",base:"https://www.southpark.de",api:__UNIFIED_SOUTHPARK}
 ];
 
+// Keep the app's original AniWorld identity stable across public URL migrations.
+// This also lets already installed apps consume a source-only hotfix.
+function __unifiedAnimeIdentity(href){
+ return String(href||"").replace(/^(https:\/\/(?:www\.)?aniworld\.(?:to|cc)\/anime\/)(?!stream\/)([^/?#]+)/i,"$1stream/$2");
+}
+
 function __unifiedCatalogRows(html,kind){
   var source=kind==="anime"?__UNIFIED_SOURCES[0]:__UNIFIED_SOURCES[1],out=[],seen={};
   var text=String(html||""),regex=/<a\b[^>]*>[\s\S]*?<\/a>/gi,found;
@@ -1464,9 +1479,9 @@ function __unifiedCatalogRows(html,kind){
   }
   while((found=regex.exec(text))!==null){
     var link=found[0],tag=(link.match(/^<a\b[^>]*>/i)||[""])[0],href=__unifiedAbsolute(source,__shiroxAttr(tag,"href"));
-    var match=href.match(kind==="anime"?/^https:\/\/(?:www\.)?aniworld\.(?:to|cc)(\/anime\/stream\/[^/?#]+)/i:/^https:\/\/(?:www\.)?(?:serienstream\.(?:to|cx)|s\.to)(\/serie\/(?:stream\/)?[^/?#]+)/i);
+    var match=href.match(kind==="anime"?/^https:\/\/(?:www\.)?aniworld\.(?:to|cc)(\/anime\/(?:stream\/)?[^/?#]+)/i:/^https:\/\/(?:www\.)?(?:serienstream\.(?:to|cx)|s\.to)(\/serie\/(?:stream\/)?[^/?#]+)/i);
     if(!match||/\/episode-\d+/i.test(href))continue;
-    href=source.base+match[1];
+    href=source.base+match[1];if(kind==="anime")href=__unifiedAnimeIdentity(href);
     var heading=(link.match(/<(?:h3|h2|strong)\b[^>]*>([\s\S]*?)<\/(?:h3|h2|strong)>/i)||[])[1];
     var image=(link.match(/<img\b[^>]*>/i)||[""])[0];
     var title=clean(heading||__shiroxAttr(tag,"title")||__shiroxAttr(image,"alt")||link.replace(/^<a\b[^>]*>|<\/a>$/gi,""));
@@ -1511,7 +1526,7 @@ async function extractCatalog(options){
   if(!rows.length&&typeof networkFetch==="function"){
     try {
       var page=await networkFetch(__shiroxSourceURL(source.base+"/"),{timeoutSeconds:8,returnHTML:true,returnCookies:false,
-        waitForSelectors:[kind==="anime"?"a[href*='/anime/stream/']":"a[href*='/serie/']"],maxWaitTime:2});
+        waitForSelectors:[kind==="anime"?"a[href*='/anime/']":"a[href*='/serie/']"],maxWaitTime:2});
       if(page){html+="\n"+String(page.html||"");if(page.success!==false)rows=__unifiedCatalogRows(page.html,kind)}
     } catch(e){problem=e}
   }
@@ -1583,7 +1598,7 @@ async function __unifiedDirectAniWorld(keyword){
     .replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"-")
     .replace(/^-|-$/g,"");
   if(slug.length<3)return [];
-  var url="https://aniworld.to/anime/stream/"+slug;
+  var url="https://aniworld.to/anime/"+slug;
   try{
     var response=await fetchv2(url,{"Accept":"text/html","Referer":"https://aniworld.to/"}, "GET", null);
     if(!response || (typeof response.status==="number" && response.status!==200))return [];
@@ -1592,7 +1607,7 @@ async function __unifiedDirectAniWorld(keyword){
     var heading=(html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)||[])[1]||"";
     var title=heading.replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim();
     if(__unifiedExactTitle(title)!==__unifiedExactTitle(base))return [];
-    return [{title:title,image:"",href:url}];
+    return [{title:title,image:"",href:__unifiedAnimeIdentity(url)}];
   }catch(e){
     if(typeof console!=="undefined")console.warn("[Unified GER] validated AniWorld lookup: "+String(e));
     return [];

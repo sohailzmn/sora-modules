@@ -652,3 +652,34 @@ test("official German audio accepts regional ISO codes and explicit track names 
  for(const options of [{language:'de-DE'},{language:'deu'},{language:null,name:'Deutsch'},{language:'und',name:'German'}]){const {c,episode}=southParkStreamFixture(options);assert.equal(JSON.parse(await c.extractStreamUrl(episode)).streams[0]?.audioLanguage,'de')}
  for(const options of [{language:null,name:'English'},{language:'en',name:'Deutsch'},{language:null,name:'Original'}]){const {c,episode}=southParkStreamFixture(options);assert.equal(JSON.parse(await c.extractStreamUrl(episode)).streams.length,0)}
 });
+
+
+test("AniWorld V2 search accepts shows and rejects episode/person results",async()=>{
+ const c=instance();let urls=[];c.fetchv2=async(url)=>{urls.push(url);return {status:200,text:async()=>JSON.stringify({shows:[{name:'Naruto',url:'/anime/naruto',poster:'opaque-poster-id'}],episodes:[{name:'Not a show',url:'/anime/naruto/staffel-1/episode-1'}],people:[{name:'Voice actor',url:'/person/a'}]})}};
+ const rows=JSON.parse(await c.__UNIFIED_ANIWORLD.searchResults('Naruto'));assert.equal(rows.length,1);assert.equal(rows[0].href,'https://aniworld.to/anime/stream/naruto');assert.equal(rows[0].image,'');assert.ok(urls[0].includes('/api/search/suggest?term='));
+});
+test("AniWorld legacy search survives when the new API is unavailable",async()=>{
+ const c=instance();c.fetchv2=async(url)=>({status:200,text:async()=>url.includes('/api/')?'<html>unavailable</html>':JSON.stringify([{name:'Naruto',link:'/anime/stream/naruto',cover:'/poster.jpg'}])});
+ const rows=JSON.parse(await c.__UNIFIED_ANIWORLD.searchResults('Naruto'));assert.equal(rows.length,1);assert.equal(rows[0].image,'https://aniworld.to/poster.jpg');
+});
+test("AniWorld search falls back to validated public HTML after API schema changes",async()=>{
+ const c=instance();c.fetchv2=async(url)=>({status:200,text:async()=>url.includes('/suche?term=')?'<a href="/anime/naruto"><img alt="Naruto" data-src="/naruto.jpg"></a>':JSON.stringify({changed:[]})});
+ const rows=JSON.parse(await c.__UNIFIED_ANIWORLD.searchResults('Naruto'));assert.equal(rows.length,1);assert.equal(rows[0].title,'Naruto');
+});
+test("AniWorld new and legacy routes resolve the same verified season",async()=>{
+ for(const prefix of ['/anime/','/anime/stream/']){const c=instance();c.fetchv2=async()=>({status:200,text:async()=>'<a href="/anime/naruto/staffel-1">S1</a><a href="/anime/naruto/staffel-2">S2</a><a href="/anime/naruto/staffel-2/episode-1">E1</a><a href="/anime/another/staffel-2/episode-2">Wrong title</a>'});const rows=JSON.parse(await c.extractEpisodes('https://aniworld.to'+prefix+'naruto',{season:2}));assert.equal(rows.length,1);assert.match(rows[0].href,/naruto\/staffel-2\/episode-1$/)}
+});
+test("AniWorld V2 home accepts anime routes while keeping series isolated",()=>{
+ const c=instance();const rows=c.__unifiedCatalogRows('<a href="/anime/naruto"><img alt="Naruto" data-src="/n.jpg"></a><a href="/anime/stream/bleach"><h3>Bleach</h3></a><a href="/anime/naruto/staffel-1/episode-1">Episode</a><a href="/serie/dexter">Dexter</a>','anime');assert.equal(rows.length,2);assert.equal(rows[0].title,'Naruto');
+});
+test("AniWorld V2 playback activates the selected provider in its own episode session",async()=>{
+ const c=instance();const ep='https://aniworld.to/anime/naruto/staffel-1/episode-1';let seen;
+ c.fetchv2=async()=>({status:200,text:async()=>'<button data-link-id="12345" data-play-url="/r?t=fixture" data-provider-name="VOE" data-language-label="Deutsch Synchron" data-language-id="1"></button>'});
+ c.__UNIFIED_SERIENSTREAM.capture=async(h,episode)=>{seen={h,episode};return {title:h.title,streamUrl:'https://media.example/episode.m3u8',audioLanguage:'de'}};
+ const result=JSON.parse(await c.extractStreamUrl(ep,{languagePriority:0}));assert.equal(result.streams.length,1);assert.equal(seen.episode,ep);assert.equal(seen.h.selector,'[data-link-id="12345"]');
+});
+
+
+test("AniWorld source updates keep stable URLs usable by previously installed apps",()=>{
+ const c=instance();assert.equal(c.__unifiedAnimeIdentity('https://aniworld.to/anime/naruto/staffel-1/episode-1'),'https://aniworld.to/anime/stream/naruto/staffel-1/episode-1');assert.equal(c.__unifiedAnimeIdentity('https://aniworld.to/anime/stream/naruto'),'https://aniworld.to/anime/stream/naruto');assert.equal(c.__unifiedAnimeIdentity('https://aniworld.to.evil.example/anime/naruto'),'https://aniworld.to.evil.example/anime/naruto');
+});
