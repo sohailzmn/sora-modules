@@ -153,6 +153,23 @@ async function __requestText(url, options) {
   try { return String(response); } catch (e4) { return ""; }
 }
 
+// Source HTML can be available in WebKit while a native HTTP client gets an
+// empty/challenge response. Fall back only to a passive, ordinary page load.
+async function __awRequestPage(url,options){
+  var html=await __requestText(url,options);
+  var challenge=/<title[^>]*>\s*just a moment|__cf_chl_|cf-mitigated/i.test(html);
+  if(String(html||"").trim()&&!challenge)return html;
+  if(typeof networkFetch!=="function")return html;
+  try{
+    var page=await networkFetch(__shiroxSourceURL(url),{
+      timeoutSeconds:10,returnHTML:true,returnCookies:false,maxWaitTime:2,
+      waitForSelectors:["h1","[data-play-url]","a[href*='/staffel-']"]
+    });
+    if(page&&page.success!==false&&String(page.html||"").trim())return String(page.html);
+  }catch(e){}
+  return html;
+}
+
 function __absolute(url) {
   if (!url) return "";
   url = String(url).trim();
@@ -217,7 +234,7 @@ async function searchResults(keyword) {
     append(Array.isArray(response)?response:response.shows||response.results||response.items);
   }catch(e){}
   if(!results.length)try{
-    var html=await __requestText(BASE_URL+"/suche?term="+encodeURIComponent(keyword),{headers:{Accept:"text/html"}});
+    var html=await __awRequestPage(BASE_URL+"/suche?term="+encodeURIComponent(keyword),{headers:{Accept:"text/html"}});
     var rows=__unifiedCatalogRows(html,"anime"),q=__unifiedExactTitle(keyword);
     append(rows.filter(function(row){return __unifiedExactTitle(row.title).indexOf(q)>=0}));
   }catch(e){}
@@ -226,7 +243,7 @@ async function searchResults(keyword) {
 
 async function extractDetails(url) {
   try {
-    var html=await __requestText(url,{headers:{Accept:"text/html",Referer:BASE_URL+"/"}});
+    var html=await __awRequestPage(url,{headers:{Accept:"text/html",Referer:BASE_URL+"/"}});
     var tag=(html.match(/<p\b[^>]*class=["'][^"']*seri_des[^"']*["'][^>]*>/i)||[""])[0];
     var desc=(html.match(/<span\b[^>]*class=["'][^"']*description-text[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)||[])[1]||__awAttr(tag,"data-full-description");
     if(!desc)desc=(html.match(/<p\b[^>]*class=["'][^"']*seri_des[^"']*["'][^>]*>([\s\S]*?)<\/p>/i)||[])[1]||"";
@@ -286,7 +303,7 @@ async function extractEpisodes(url,options) {
   try{
     // The series overview lists all known seasons. Visiting a season page first
     // can otherwise trap discovery in that season only.
-    var initial=await __requestText(root,{
+    var initial=await __awRequestPage(root,{
       headers:{"Accept":"text/html,application/xhtml+xml","Referer":BASE_URL+"/"}
     });
     if(!initial){__awLog("Episode list: series overview unavailable");return JSON.stringify([])}
@@ -313,7 +330,7 @@ async function extractEpisodes(url,options) {
           if(primary.length){seasonResults[idx]=primary;continue}
         }
         try{
-          html=await __requestText(s.url,{
+          html=await __awRequestPage(s.url,{
             headers:{"Accept":"text/html,application/xhtml+xml","Referer":root}
           });
         }catch(e){__awLog("Season "+s.number+" fetch failed")}
@@ -571,7 +588,7 @@ async function __awCapture(provider,episode) {
 
 async function extractStreamUrl(url,options){
   try{
-    var html=await __requestText(url,{headers:{Accept:"text/html,application/xhtml+xml",Referer:BASE_URL+"/"}});
+    var html=await __awRequestPage(url,{headers:{Accept:"text/html,application/xhtml+xml",Referer:BASE_URL+"/"}});
     if(!html){__awLog("episode page is empty");return JSON.stringify({streams:[],subtitles:[]})}
     // An access challenge is not a media page. Surface the actual reason
     // instead of silently reporting an episode as unavailable.
