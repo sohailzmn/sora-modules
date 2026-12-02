@@ -688,3 +688,16 @@ test("AniWorld source updates keep stable URLs usable by previously installed ap
 test("AniWorld source-session verification remains distinct from an absent video",async()=>{
  const c=instance();c.fetchv2=async()=>({status:200,text:async()=>'<button data-link-id="1" data-play-url="/r?t=fixture" data-provider-name="VOE" data-language-label="Deutsch"></button>'});c.__UNIFIED_SERIENSTREAM.capture=async()=>({blockedReason:'website_verification_required'});const d=JSON.parse(await c.extractStreamUrl('https://aniworld.to/anime/naruto/staffel-1/episode-1',{languagePriority:0}));assert.equal(d.blockedReason,'website_verification_required');assert.equal(d.streams.length,0);
 });
+
+
+test("AniWorld empty native HTML recovers through the ordinary source browser",async()=>{
+ const c=instance(),seen=[];c.fetchv2=async()=>({status:200,text:async()=>''});c.networkFetch=async(url,options)=>{seen.push({url,options});return {success:true,html:'<h1>Naruto</h1><a href="/anime/naruto/staffel-1">Staffel 1</a><a href="/anime/naruto/staffel-1/episode-1">Episode 1</a>'}};
+ const rows=JSON.parse(await c.extractEpisodes('https://aniworld.to/anime/stream/naruto',{season:1}));assert.equal(rows.length,1);assert.match(rows[0].href,/naruto\/staffel-1\/episode-1$/);assert.equal(seen.length,1);assert.equal(seen[0].options.returnHTML,true);assert.equal(seen[0].options.clickSelectors,undefined);
+});
+test("AniWorld playback can discover the selected hoster after an empty HTTP response",async()=>{
+ const c=instance();c.fetchv2=async()=>({status:200,text:async()=>''});c.networkFetch=async()=>({success:true,html:'<h1>Naruto</h1><button data-link-id="1" data-play-url="/r?t=fixture" data-provider-name="VOE" data-language-label="Deutsch"></button>'});let selected;c.__UNIFIED_SERIENSTREAM.capture=async(h,episode)=>{selected={h,episode};return {title:h.title,streamUrl:'https://media.example/episode.m3u8',audioLanguage:'de'}};
+ const d=JSON.parse(await c.extractStreamUrl('https://aniworld.to/anime/naruto/staffel-1/episode-1',{languagePriority:0}));assert.equal(d.streams.length,1);assert.equal(selected.h.selector,'[data-link-id="1"]');assert.match(selected.episode,/naruto\/staffel-1\/episode-1$/);
+});
+test("AniWorld blocked browser fallback stays a verification failure, never a fake video",async()=>{
+ const c=instance();c.fetchv2=async()=>({status:200,text:async()=>''});c.networkFetch=async()=>({success:true,html:'<title>Just a moment</title><div class="cf-turnstile"></div>'});const d=JSON.parse(await c.extractStreamUrl('https://aniworld.to/anime/naruto/staffel-1/episode-1'));assert.equal(d.streams.length,0);assert.equal(d.blockedReason,'website_verification_required');
+});
