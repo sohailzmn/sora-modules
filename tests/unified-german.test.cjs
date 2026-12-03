@@ -218,6 +218,26 @@ test('anime fallback matches a German title with a separately appended original 
  assert.ok(await ctx.__shiroxAnimeFallback('https://aniworld.to/anime/spy-x-family/staffel-1/episode-1',f.original,{languagePriority:0}));
 });
 
+test('resume can match the original episode title explicitly published beside its German translation',async()=>{
+ const ctx=instance(),f=animeAlternativeFixture(ctx,{title:'Tokyo Revengers',episode:'One for all',alternativeEpisode:'Einer für alle (One for all)'});
+ for(let attempt=0;attempt<2;attempt++){
+  const result=await ctx.__shiroxAnimeFallback('https://aniworld.to/anime/stream/tokyo-revengers/staffel-1/episode-1',f.original,{languagePriority:0,preferredProvider:'VOE · Auto HLS'});
+  assert.equal(result.streams[0].audioLanguage,'de');
+ }
+ assert.equal(f.captures.length,2,'each resume resolves a fresh stream');
+ assert.ok(f.captures.every(c=>c.language===0&&c.preferred==='VOE · Auto HLS'));
+});
+
+test('an original episode title is matched in full, never by a substring or a different episode number',async()=>{
+ for(const args of [{alternativeEpisode:'Einer für alle (One for all: Part 2)'},
+                   {alternativeEpisode:'Einer für alle (One for all)',number:2},
+                   {alternativeEpisode:'Einer für alle (One for all)',alternativeTitle:'Tokyo Revengers (2025)'}]){
+  const ctx=instance(),f=animeAlternativeFixture(ctx,{title:'Tokyo Revengers',episode:'One for all',...args});
+  assert.equal(await ctx.__shiroxAnimeFallback('https://aniworld.to/anime/tokyo-revengers/staffel-1/episode-1',f.original,{languagePriority:0}),null);
+  assert.equal(f.captures.length,0);
+ }
+});
+
 test("a ten-second browser result survives the surrounding resolver deadline", async () => {
   const ctx = instance();
   // Scale all module timers together. Previously the 8-second outer timer

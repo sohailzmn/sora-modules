@@ -121,9 +121,12 @@ async function __shiroxAnimeFallback(url,html,options){
    var text=__shiroxPlain(headings[i]),m=text.match(/^S(\d+)E(\d+)\s*:\s*(.+)$/i);
    if(!m||Number(m[1])!==original.season||Number(m[2])!==original.episode)continue;
    var name=m[3].replace(/\s*\(Episode\s+\d+\)\s*$/i,"");
-   // The series page can append an original-language title in parentheses.
-   // The full German title before it must still match exactly.
-   if(__shiroxIdentity(name)===episodeName||__shiroxIdentity(name.replace(/\s+\([^()]*\)\s*$/,""))===episodeName)verified=true;
+   // Both names are published for this exact series/season/episode. AniWorld
+   // sometimes uses the original title where SerienStream uses the German
+   // title, e.g. "One for all" / "Einer für alle (One for all)".
+   var originalName=name.match(/\s+\(([^()]*)\)\s*$/);
+   if(__shiroxIdentity(name)===episodeName||__shiroxIdentity(name.replace(/\s+\([^()]*\)\s*$/,""))===episodeName||
+      originalName&&__shiroxIdentity(originalName[1])===episodeName)verified=true;
   }
   if(!verified||!/data-play-url=["']/i.test(otherHTML))return null;
   if(typeof console!=="undefined")console.warn("[Unified GER] matched anime alternative S"+original.season+"E"+original.episode+": "+original.title);
