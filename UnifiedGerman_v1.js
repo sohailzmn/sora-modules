@@ -80,6 +80,59 @@ function __shiroxStreamPriority(stream){
  if(stream.isHardsub&&stream.subtitleLanguage==="en"||languages.some(function(l){return /^(en|eng)(-|$)/i.test(l)}))return 2;
  return 3;
 }
+function __shiroxPlain(value){
+ return String(value||"").replace(/<[^>]*>/g," ").replace(/&#x([0-9a-f]+);/gi,function(_,n){return String.fromCodePoint(parseInt(n,16))})
+  .replace(/&#(\d+);/g,function(_,n){return String.fromCodePoint(Number(n))})
+  .replace(/&(?:amp|quot|apos|nbsp|lt|gt);/g,function(s){return {"&amp;":"&","&quot;":'"',"&apos;":"'","&nbsp;":" ","&lt;":"<","&gt;":">"}[s]}).replace(/\s+/g," ").trim();
+}
+function __shiroxIdentity(value){return __shiroxPlain(value).normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim()}
+function __shiroxEpisodeMeta(html){
+ var tags=String(html||"").match(/<meta\b[^>]*>/gi)||[],title="";
+ for(var i=0;i<tags.length;i++)if(__shiroxAttr(tags[i],"property")==="og:title")title=__shiroxPlain(__shiroxAttr(tags[i],"content"));
+ var m=title.match(/^(.+?)\s+S(\d+)E(\d+)\s*\|/i);
+ return m?{title:m[1],season:Number(m[2]),episode:Number(m[3])}:null;
+}
+// Some anime are genuinely listed by both providers. Only use a second
+// catalogue after checking the actual series AND episode identity. The
+// caller keeps the original AniWorld URL for history, resume and skip data.
+async function __shiroxAnimeFallback(url,html,options){
+ var route=String(url||"").match(/^https:\/\/(?:www\.)?aniworld\.(?:to|cc)\/anime\/(?:stream\/)?[a-z0-9-]+\/staffel-(\d+)\/episode-(\d+)\/?$/i);
+ var original=__shiroxEpisodeMeta(html),heading=(String(html||"").match(/<span\b[^>]*class=["'][^"']*\bepisode-title__main\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)||[])[1];
+ var episodeName=__shiroxIdentity(heading);
+ if(!route||!original||__shiroxIdentity(original.title).length<3||original.season!==Number(route[1])||original.episode!==Number(route[2])||episodeName.length<3||/^(?:(?:episode|folge|teil)\s*)?\d+$|^(?:tba|unbekannt)$/i.test(episodeName))return null;
+ async function read(target){
+  var r=await __unifiedWithin(__shiroxSourceRequest(target,{Accept:"text/html,application/json","Accept-Language":"de-DE,de;q=0.9"},"GET",null),3500,null,"anime alternative metadata");
+  if(!r||Number(r.status)!==200)return "";
+  if(r.url&&String(r.url).replace(/\/$/,"")!==__shiroxSourceURL(target).replace(/\/$/,""))return "";
+  return __unifiedWithin(r.text(),3500,"","anime alternative body");
+ }
+ try{
+  var search=JSON.parse(await read("https://serienstream.to/api/search/suggest?term="+encodeURIComponent(original.title))),seen={},matches=[];
+  (Array.isArray(search.shows)?search.shows:[]).forEach(function(row){
+   if(__shiroxIdentity(row.name)!==__shiroxIdentity(original.title)||!/^\/serie\/[a-z0-9-]+\/?$/i.test(row.url||""))return;
+   var path=row.url.replace(/\/$/,"");if(!seen[path]){seen[path]=true;matches.push(path)}
+  });
+  if(matches.length!==1)return null;
+  var target="https://serienstream.to"+matches[0]+"/staffel-"+original.season+"/episode-"+original.episode;
+  var otherHTML=await read(target),other=__shiroxEpisodeMeta(otherHTML);
+  if(!other||__shiroxIdentity(other.title)!==__shiroxIdentity(original.title)||other.season!==original.season||other.episode!==original.episode)return null;
+  var headings=otherHTML.match(/<h[12]\b[^>]*>[\s\S]*?<\/h[12]>/gi)||[],verified=false;
+  for(var i=0;i<headings.length;i++){
+   var text=__shiroxPlain(headings[i]),m=text.match(/^S(\d+)E(\d+)\s*:\s*(.+)$/i);
+   if(!m||Number(m[1])!==original.season||Number(m[2])!==original.episode)continue;
+   var name=m[3].replace(/\s*\(Episode\s+\d+\)\s*$/i,"");
+   // The series page can append an original-language title in parentheses.
+   // The full German title before it must still match exactly.
+   if(__shiroxIdentity(name)===episodeName||__shiroxIdentity(name.replace(/\s+\([^()]*\)\s*$/,""))===episodeName)verified=true;
+  }
+  if(!verified||!/data-play-url=["']/i.test(otherHTML))return null;
+  if(typeof console!=="undefined")console.warn("[Unified GER] matched anime alternative S"+original.season+"E"+original.episode+": "+original.title);
+  var raw=await __UNIFIED_SERIENSTREAM.extractStreamUrl(target,options),data=typeof raw==="string"?JSON.parse(raw):raw;
+  var priority=options&&typeof options.languagePriority==="number"?options.languagePriority:null;
+  if(data&&Array.isArray(data.streams))data.streams=data.streams.filter(function(s){return s&&s.streamUrl&&__shiroxStreamPriority(s)<3&&(priority===null||__shiroxStreamPriority(s)===priority)});
+  return data&&data.streams&&data.streams.length?data:null;
+ }catch(e){return null}
+}
 async function __shiroxResolveLanguage(hosters,capture,options){
  var specified=options&&typeof options.languagePriority==="number",first=specified?options.languagePriority:0,last=specified?first:2;
  var blockedReason=null,concurrency=options&&options.sequentialCaptures?1:3,firstOnly=!!(options&&options.firstVerifiedOnly);
@@ -594,6 +647,8 @@ async function extractStreamUrl(url,options){
     // instead of silently reporting an episode as unavailable.
     if(/(?:cf-turnstile|cf-challenge|__cf_chl_|challenges\.cloudflare\.com|cf-mitigated|<title[^>]*>\s*just a moment|checking your browser|verify you are human)/i.test(html)){
       __awLog("Episode host requires website verification");
+      var alternative=await __shiroxAnimeFallback(url,html,options);
+      if(alternative)return JSON.stringify(alternative);
       return JSON.stringify({streams:[],subtitles:[],blockedReason:"website_verification_required"});
     }
     var hosters=__awHosters(html);
@@ -603,6 +658,8 @@ async function extractStreamUrl(url,options){
     var streams=await __shiroxResolveLanguage(hosters,function(h){return __awCapture(h,url)},
       Object.assign({},options||{},{sequentialCaptures:sessionBound,firstVerifiedOnly:sessionBound}));
     if(streams.length)return JSON.stringify({streams:streams,subtitles:[]});
+    var alternative=await __shiroxAnimeFallback(url,html,options);
+    if(alternative)return JSON.stringify(alternative);
     if(streams.blockedReason)return JSON.stringify({streams:[],subtitles:[],blockedReason:streams.blockedReason});
     __awLog("No working stream from checked German hosters");
   }catch(e){__awLog("stream lookup failed: "+String(e).slice(0,140))}

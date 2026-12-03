@@ -143,6 +143,81 @@ function instance() {
   return context;
 }
 
+function animeAlternativeFixture(ctx, {title='Naruto Shippuden', episode='Die Heimkehr', alternativeTitle=title,
+                                      alternativeEpisode=episode, season=1, number=1, shows}={}) {
+ const original=`<meta property="og:title" content="${title} S01E01 | AniWorld"><span class="episode-title__main">${episode}</span><input name="cf-turnstile-response">`;
+ const other=`<meta content="${alternativeTitle} S0${season}E0${number} | SerienStream (S.to)" property="og:title"><h2>S0${season}E0${number}: ${alternativeEpisode} (Episode ${number})</h2><button data-play-url="/r?t=real-source-context"></button>`;
+ const requests=[],captures=[];
+ ctx.fetchv2=async url=>{
+  requests.push(url);
+  return {status:200,url,text:async()=>url.includes('aniworld.to')?original:url.includes('/api/search/suggest?')?
+   JSON.stringify({shows:shows||[{name:title,url:'/serie/naruto-shippuden'}]}):other};
+ };
+ ctx.__UNIFIED_SERIENSTREAM.extractStreamUrl=async(url,options)=>{
+  captures.push({url,language:options?.languagePriority,preferred:options?.preferredProvider});
+  return JSON.stringify({streams:[{streamUrl:'https://media.example/episode.m3u8',title:'VOE',audioLanguage:'de'}],subtitles:[]});
+ };
+ return {original,requests,captures};
+}
+
+test('a blocked AniWorld episode automatically uses an identity-verified German alternative',async()=>{
+ const ctx=instance(),f=animeAlternativeFixture(ctx);
+ const url='https://aniworld.to/anime/stream/naruto-shippuden/staffel-1/episode-1';
+ const result=JSON.parse(await ctx.extractStreamUrl(url,{languagePriority:0,preferredProvider:'VOE'}));
+ assert.equal(result.streams.length,1);assert.equal(result.streams[0].audioLanguage,'de');
+ assert.deepEqual(f.captures,[{url:'https://serienstream.to/serie/naruto-shippuden/staffel-1/episode-1',language:0,preferred:'VOE'}]);
+ assert.equal(result.blockedReason,undefined);
+});
+
+test('anime fallback rejects the same coordinate with a different episode title',async()=>{
+ const ctx=instance(),f=animeAlternativeFixture(ctx,{alternativeEpisode:'Eine andere Folge'});
+ const result=JSON.parse(await ctx.extractStreamUrl('https://aniworld.to/anime/naruto-shippuden/staffel-1/episode-1',{languagePriority:0}));
+ assert.equal(result.streams.length,0);assert.equal(result.blockedReason,'website_verification_required');assert.equal(f.captures.length,0);
+});
+
+test('anime fallback rejects remakes, redirected pages and different season coordinates',async()=>{
+ for(const args of [{alternativeTitle:'Naruto Shippuden (2023)'},{season:2},{number:2}]){
+  const ctx=instance(),f=animeAlternativeFixture(ctx,args);
+  assert.equal(await ctx.__shiroxAnimeFallback('https://aniworld.to/anime/naruto-shippuden/staffel-1/episode-1',f.original,{}),null);
+  assert.equal(f.captures.length,0);
+ }
+ const ctx=instance(),f=animeAlternativeFixture(ctx),read=ctx.fetchv2;
+ ctx.fetchv2=async url=>({...await read(url),url:'https://serienstream.to/'});
+ assert.equal(await ctx.__shiroxAnimeFallback('https://aniworld.to/anime/naruto-shippuden/staffel-1/episode-1',f.original,{}),null);
+ assert.equal(f.captures.length,0);
+});
+
+test('anime fallback refuses ambiguous series matches and generic episode names',async()=>{
+ for(const args of [{shows:[{name:'Naruto Shippuden',url:'/serie/a'},{name:'Naruto Shippuden',url:'/serie/b'}]},
+                    {shows:[{name:'Naruto Shippuden',url:'https://unrelated.example/serie/naruto-shippuden'}]},
+                    {episode:'Episode 1'}]){
+  const ctx=instance(),f=animeAlternativeFixture(ctx,args);
+  assert.equal(await ctx.__shiroxAnimeFallback('https://aniworld.to/anime/naruto-shippuden/staffel-1/episode-1',f.original,{}),null);
+  assert.equal(f.captures.length,0);
+ }
+});
+
+test('anime fallback preserves the requested language and never relabels a subtitle stream as German dub',async()=>{
+ const ctx=instance(),f=animeAlternativeFixture(ctx);
+ ctx.__UNIFIED_SERIENSTREAM.extractStreamUrl=async()=>JSON.stringify({streams:[{streamUrl:'https://media.example/sub.m3u8',audioLanguage:'und',subtitleLanguage:'de',isHardsub:true}]});
+ const url='https://aniworld.to/anime/naruto-shippuden/staffel-1/episode-1';
+ assert.equal(await ctx.__shiroxAnimeFallback(url,f.original,{languagePriority:0}),null);
+ assert.equal((await ctx.__shiroxAnimeFallback(url,f.original,{languagePriority:1})).streams[0].subtitleLanguage,'de');
+});
+
+test('anime fallback accepts encoded episode names but never guesses from an unverified URL',async()=>{
+ const ctx=instance(),f=animeAlternativeFixture(ctx,{episode:'Zur&#252;ck &amp; los!',alternativeEpisode:'Zurück &amp; los!'});
+ assert.ok(await ctx.__shiroxAnimeFallback('https://aniworld.cc/anime/naruto-shippuden/staffel-1/episode-1',f.original,{}));
+ f.requests.length=0;f.captures.length=0;
+ assert.equal(await ctx.__shiroxAnimeFallback('https://aniworld.to/anime/naruto-shippuden/staffel-1/episode-1','<title>Just a moment</title>',{}),null);
+ assert.equal(f.requests.length,0);assert.equal(f.captures.length,0);
+});
+
+test('anime fallback matches a German title with a separately appended original title',async()=>{
+ const ctx=instance(),f=animeAlternativeFixture(ctx,{episode:'Operation Strix',alternativeEpisode:'Operation Strix (Operation Strix)'});
+ assert.ok(await ctx.__shiroxAnimeFallback('https://aniworld.to/anime/spy-x-family/staffel-1/episode-1',f.original,{languagePriority:0}));
+});
+
 test("a ten-second browser result survives the surrounding resolver deadline", async () => {
   const ctx = instance();
   // Scale all module timers together. Previously the 8-second outer timer
